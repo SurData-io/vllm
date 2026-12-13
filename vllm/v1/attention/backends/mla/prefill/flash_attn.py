@@ -379,18 +379,16 @@ class FlashAttnPrefillBackend(MLAPrefillBackend):
             _FA4_MLA_PREFILL_KERNEL.register_warmup()
 
         # Determine if we need to pad V
-        # For MLA the v head dim is smaller than qk head dim so we pad out
-        # v with 0s to match the qk head dim for attention backends that do
-        # not support different headdims.
-        # FA3 on Hopper (SM90) and FA4 natively handle diff headdims.
+        # FA3 on Hopper (SM90) and FA4 handle different head dimensions.
+        # Equal head dimensions already satisfy the other kernels' constraint.
         device_capability = current_platform.get_device_capability()
-        self.requires_v_padding = self.vllm_flash_attn_version is None or not (
-            (
-                self.vllm_flash_attn_version == 3
-                and device_capability is not None
-                and device_capability[0] == 9
-            )
-            or self.vllm_flash_attn_version == 4
+        supports_different_head_dims = self.vllm_flash_attn_version == 4 or (
+            self.vllm_flash_attn_version == 3
+            and device_capability is not None
+            and device_capability[0] == 9
+        )
+        self.requires_v_padding = (
+            qk_head_dim != v_head_dim and not supports_different_head_dims
         )
 
         # Track whether we're using vllm's FA or upstream (for ROCm)

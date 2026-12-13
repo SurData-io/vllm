@@ -107,3 +107,48 @@ def test_fp8_strided_v_peak_avoids_full_tensor_copy():
 
     view[-2, 0, 1] = torch.nan
     assert torch.isnan(_absolute_peak(view))
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cuda()
+    or current_platform.get_device_capability() != (12, 0),
+    reason="tests the SM120 FlashAttention fallback",
+)
+def test_flash_attn_equal_head_dims_use_strided_values_and_out(monkeypatch):
+    from types import SimpleNamespace
+
+    from vllm.config import VllmConfig
+    from vllm.v1.attention.backends.mla.prefill import flash_attn
+
+    monkeypatch.setattr(flash_attn, "get_flash_attn_version", lambda **kwargs: 2)
+    params = dict(
+        num_heads=20,
+        scale=256**-0.5,
+        kv_lora_rank=512,
+        qk_nope_head_dim=192,
+        qk_rope_head_dim=64,
+        vllm_config=VllmConfig(),
+    )
+    backend = flash_attn.FlashAttnPrefillBackend(v_head_dim=256, **params)
+    narrower = flash_attn.FlashAttnPrefillBackend(v_head_dim=192, **params)
+    assert backend.supports_out()
+    assert not narrower.supports_out()
+
+    def rand(length, width):
+        return torch.randn((length, 20, width), device="cuda", dtype=torch.bfloat16)
+
+    q, k, v = rand(128, 256), rand(512, 256), rand(512, 448)[..., 192:]
+    chunk = SimpleNamespace(
+        query_start_loc=torch.tensor([0, 128], dtype=torch.int32, device="cuda"),
+        cu_seq_lens=torch.tensor([0, 512], dtype=torch.int32, device="cuda"),
+        max_query_len=128,
+        max_seq_len=512,
+    )
+    reference, reference_lse = backend.run_prefill_context_chunk(
+        chunk, q, k, torch.nn.functional.pad(v, [0, 0])
+    )
+    out = torch.empty_like(reference)
+    actual, actual_lse = backend.run_prefill_context_chunk(chunk, q, k, v, out=out)
+    assert actual.data_ptr() == out.data_ptr()
+    torch.testing.assert_close(actual, reference)
+    torch.testing.assert_close(actual_lse, reference_lse)
