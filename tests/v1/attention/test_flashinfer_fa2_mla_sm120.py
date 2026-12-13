@@ -28,7 +28,8 @@ def test_flashinfer_fa2_decode_replans_for_new_page_table():
         6, 20, 576, device=device, dtype=torch.bfloat16, generator=generator
     )
     q_offsets = torch.tensor([0, 1, 3, 6], dtype=torch.int32)
-    seq_lens = torch.tensor([17, 33, 16], dtype=torch.int32, device=device)
+    lengths = torch.tensor([17, 33, 16], dtype=torch.int32)
+    seq_lens = torch.zeros_like(lengths, device=device)
     scale = 256**-0.5
     init_workspace_manager(device)
     try:
@@ -46,6 +47,8 @@ def test_flashinfer_fa2_decode_replans_for_new_page_table():
                 query_start_loc_cpu=q_offsets,
                 planner=planner,
             )
+            assert planner.plan(meta, scale) is None
+            meta.seq_lens_cpu = lengths
             wrapper = planner.plan(meta, scale)
             assert wrapper is not None
             actual = wrapper.run(query=query, kv_cache=cache).float()

@@ -14,7 +14,11 @@ from vllm.model_executor.layers.attention.mla_attention import (
 )
 from vllm.platforms.interface import DeviceCapability
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
-from vllm.v1.attention.backend import AttentionCGSupport, AttentionLayer
+from vllm.v1.attention.backend import (
+    AttentionCGSupport,
+    AttentionLayer,
+    CommonAttentionMetadata,
+)
 from vllm.v1.attention.backends.mla.triton_mla import (
     TritonMLABackend,
     TritonMLAImpl,
@@ -38,6 +42,10 @@ class _BatchPlanner:
         metadata: "FlashInferFA2DecodeMetadata",
         scale: float,
     ):
+        lengths = metadata.seq_lens_cpu
+        if lengths is None:
+            return None
+
         from flashinfer.mla import BatchMLAPagedAttentionWrapper, MLAPlanMetadata
 
         (workspace,) = current_workspace_manager().get_simultaneous(_WORKSPACE_SPEC)
@@ -52,8 +60,6 @@ class _BatchPlanner:
         query_lengths = offsets.diff()
         if not bool(((query_lengths >= 1) & (query_lengths <= 3)).all()):
             return None
-        with gpu_sync_allowed():
-            lengths = metadata.seq_lens.to(device="cpu", dtype=torch.int32)
         if not bool((lengths >= query_lengths).all()):
             return None
 
@@ -64,8 +70,16 @@ class _BatchPlanner:
         indptr = torch.cat((counts.new_zeros(1), counts.cumsum(0, dtype=torch.int32)))
         total = int(indptr[-1])
         device = table.device
-        counts_gpu = counts.to(device, non_blocking=True)
-        indptr_gpu = indptr.to(device, non_blocking=True)
+        # Pin the compact host metadata so non_blocking H2D does not use
+        # the driver's synchronous pageable-memory staging path.
+        packed = torch.empty(
+            counts.numel() + indptr.numel(), dtype=torch.int32, pin_memory=True
+        )
+        packed[: counts.numel()].copy_(counts)
+        packed[counts.numel() :].copy_(indptr)
+        counts_gpu, indptr_gpu = packed.to(device, non_blocking=True).split(
+            [counts.numel(), indptr.numel()]
+        )
         rows = torch.arange(table.shape[0], device=device).repeat_interleave(
             counts_gpu, output_size=total
         )
@@ -95,6 +109,7 @@ class _BatchPlanner:
 class FlashInferFA2DecodeMetadata(MLACommonDecodeMetadata):
     query_start_loc_cpu: torch.Tensor
     planner: _BatchPlanner
+    seq_lens_cpu: torch.Tensor | None = None
 
 
 class FlashInferFA2MetadataBuilder(TritonMLAMetadataBuilder):
@@ -105,6 +120,27 @@ class FlashInferFA2MetadataBuilder(TritonMLAMetadataBuilder):
         self._planner = _BatchPlanner()
         self.supports_draft_decode_metadata_update = False
         current_workspace_manager().get_simultaneous(_WORKSPACE_SPEC)
+
+    def build(
+        self,
+        common_prefix_len: int,
+        common_attn_metadata: CommonAttentionMetadata,
+        fast_build: bool = False,
+    ) -> MLACommonMetadata:
+        metadata = super().build(common_prefix_len, common_attn_metadata, fast_build)
+        lengths = common_attn_metadata.seq_lens_cpu_upper_bound
+        if (
+            isinstance(metadata.decode, FlashInferFA2DecodeMetadata)
+            and lengths is not None
+            and not self.vllm_config.scheduler_config.async_scheduling
+            and self.dcp_world_size == 1
+        ):
+            # The runner's upper bound is exact outside async spec decode.
+            # Copy the decode slice before the runner reuses its host buffer.
+            metadata.decode.seq_lens_cpu = lengths[: metadata.num_decodes].to(
+                dtype=torch.int32, copy=True
+            )
+        return metadata
 
     def _build_decode(
         self,
@@ -161,6 +197,7 @@ class FlashInferFA2MLAImpl(TritonMLAImpl):
         q_tensor = q[0] if isinstance(q, tuple) else q
         if (
             isinstance(decode, FlashInferFA2DecodeMetadata)
+            and decode.seq_lens_cpu is not None
             and attn_metadata.causal
             and self.dcp_world_size == 1
             and config.parallel_config.tensor_parallel_size == 1
