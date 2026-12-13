@@ -248,11 +248,12 @@ queries and KV, 20 query heads, 512 latent dimensions, 64 RoPE dimensions,
 request. Other configurations use Triton MLA. Use PIECEWISE to keep
 CUDA graphs for the model portions outside the attention operation.
 
-Use `-ac.backend=FLASHINFER_XQA_MLA --kv-cache-dtype fp8 --no-async-scheduling`
+Use `-ac.backend=FLASHINFER_XQA_MLA --kv-cache-dtype fp8`
 to evaluate direct E4M3 KV reads on a single SM120 GPU. The candidate
 uses GLM dense MLA dimensions, 16-token pages, and up to three causal
 queries per request. Enable PIECEWISE for CUDA graphs outside attention.
-Query and KV scales stay on the device. Select this backend with a
+Query and KV scales and sequence lengths stay on the device under
+both synchronous and asynchronous scheduling. Select this backend with a
 checkpoint or calibration that provides the KV scales for FP8 serving.
 
 --8<-- "gen:table-mla-decode"

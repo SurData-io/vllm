@@ -78,7 +78,6 @@ class FlashInferXQAMetadataBuilder(MLACommonMetadataBuilder[MLACommonMetadata]):
             or parallel.data_parallel_size != 1
             or self.dcp_world_size != 1
             or parallel.use_ubatching
-            or vllm_config.scheduler_config.async_scheduling
             or envs.VLLM_BATCH_INVARIANT
             or not 1 <= max_queries <= 3
             or self.page_size != _PAGE_SIZE
@@ -87,7 +86,7 @@ class FlashInferXQAMetadataBuilder(MLACommonMetadataBuilder[MLACommonMetadata]):
             or self.mla_dims.qk_rope_head_dim != _ROPE
         ):
             raise ValueError(
-                "FLASHINFER_XQA_MLA requires one SM120 GPU, synchronous GLM MLA, "
+                "FLASHINFER_XQA_MLA requires one SM120 GPU, GLM MLA, "
                 "16-token KV pages, and at most three query tokens per request."
             )
         workspace = current_workspace_manager()
