@@ -88,3 +88,22 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
         assert candidate._fixed_fp8(q, k, v, causal) is None
     finally:
         reset_workspace_manager()
+
+
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="requires CUDA allocator")
+def test_fp8_strided_v_peak_avoids_full_tensor_copy():
+    from vllm.v1.attention.backends.mla.prefill.cudnn_fp8 import _absolute_peak
+
+    value = torch.zeros((8192, 20, 448), dtype=torch.bfloat16, device="cuda")
+    view = value[..., 192:]
+    view[-1, -1, -1] = -7.0
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    peak = _absolute_peak(view)
+    torch.cuda.synchronize()
+    assert torch.cuda.max_memory_allocated() - before < 16 << 20
+    assert peak.item() == 7.0
+
+    view[-2, 0, 1] = torch.nan
+    assert torch.isnan(_absolute_peak(view))

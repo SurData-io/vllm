@@ -25,6 +25,18 @@ _FP8_WORKSPACE = ((256 << 20,), torch.uint8)
 _MAX_PLANS = 8
 
 
+def _absolute_peak(tensor: torch.Tensor) -> torch.Tensor:
+    if tensor.is_contiguous():
+        lo, hi = torch.aminmax(tensor)
+    else:
+        # PyTorch's global aminmax makes a contiguous copy of its input.
+        # Reduce each contiguous head first so strided V only creates a
+        # pair of small [tokens, heads] temporary tensors.
+        head_min, head_max = torch.aminmax(tensor, dim=-1)
+        lo, hi = head_min.amin(), head_max.amax()
+    return torch.maximum(lo.abs(), hi.abs()).float()
+
+
 @dataclass
 class _Plan:
     graph: Any
@@ -112,12 +124,7 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
         import cudnn
 
         tensors = (q, k, v)
-        # Reduce extrema directly so we never allocate an absolute-value
-        # tensor the size of the expanded Q, K, or V.
-        extrema = [torch.aminmax(tensor) for tensor in tensors]
-        peaks = torch.stack(
-            [torch.maximum(lo.abs(), hi.abs()).float() for lo, hi in extrema]
-        )
+        peaks = torch.stack([_absolute_peak(tensor) for tensor in tensors])
         # Keep non-finite values on the BF16 path. This is one scalar read
         # per long call and is included in the end-to-end candidate timing.
         with gpu_sync_allowed():
@@ -128,9 +135,7 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
         factors = tuple(scale.view(1, 1, 1, 1) for scale in scales)
         inputs = []
         for tensor, scale in zip(tensors, scales, strict=True):
-            encoded = torch.empty_strided(
-                tensor.shape, tensor.stride(), dtype=_FP8, device=tensor.device
-            )
+            encoded = torch.empty(tensor.shape, dtype=_FP8, device=tensor.device)
             ops.scaled_fp8_quant(
                 tensor.flatten(0, 1), scale=scale, output=encoded.flatten(0, 1)
             )
