@@ -14,7 +14,10 @@ from vllm.platforms import current_platform
     reason="fixed-layout FP8 MLA candidate uses SM120",
 )
 @pytest.mark.parametrize("causal", (True, False))
-def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
+@pytest.mark.parametrize("reject_nhd_output", (False, True))
+def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(
+    causal, reject_nhd_output, monkeypatch
+):
     from vllm.config import VllmConfig
     from vllm.v1.attention.backends.mla.prefill.cudnn_fp8 import (
         CudnnFP8MLAPrefillBackend,
@@ -43,6 +46,16 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
     reference = FlashAttnPrefillBackend(**params)
     length = 8192
     offsets = torch.tensor([0, length], dtype=torch.int32, device=device)
+    original_build_plan = candidate._build_plan
+    layout_attempts = []
+
+    def try_layout(inputs, factors, shape, stride, stats, is_causal):
+        layout_attempts.append(stride)
+        if reject_nhd_output and stride[1] == shape[-1]:
+            return None
+        return original_build_plan(inputs, factors, shape, stride, stats, is_causal)
+
+    monkeypatch.setattr(candidate, "_build_plan", try_layout)
 
     def rand(dim):
         return torch.randn(
@@ -55,6 +68,13 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
         first = candidate._fixed_fp8(q, k, v, causal)
         assert first is not None
         output, stats = first
+        assert layout_attempts[0] == (length * 20 * 256, 256, 20 * 256, 1)
+        if reject_nhd_output:
+            assert layout_attempts == [
+                (length * 20 * 256, 256, 20 * 256, 1),
+                (length * 20 * 256, length * 256, 256, 1),
+            ]
+        initial_attempts = len(layout_attempts)
         expected, expected_stats = reference._flash_attn_varlen_diff_headdims(
             q=q,
             k=k,
@@ -75,6 +95,7 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
         zero_v.zero_()
         zeroed = candidate._fixed_fp8(torch.zeros_like(q), k, zero_v, causal)
         assert zeroed is not None
+        assert len(layout_attempts) == initial_attempts
         assert not torch.count_nonzero(zeroed[0])
         assert torch.isfinite(zeroed[1]).all()
         assert output.stride() == zeroed[0].stride() == (20 * 256, 256, 1)

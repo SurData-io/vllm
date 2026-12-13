@@ -42,6 +42,7 @@ class _Plan:
     graph: Any
     bindings: tuple
     unit_scale: torch.Tensor
+    output_stride: tuple[int, int, int, int]
 
 
 class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
@@ -72,7 +73,9 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
         super().prepare_metadata(prefill_metadata)
         current_workspace_manager().get_simultaneous(_FP8_WORKSPACE)
 
-    def _build_plan(self, inputs, factors, result, stats, causal) -> _Plan | None:
+    def _build_plan(
+        self, inputs, factors, output_shape, output_stride, stats, causal
+    ) -> _Plan | None:
         import cudnn
 
         graph = cudnn.pygraph(
@@ -83,7 +86,7 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
         )
         q, k, v = (graph.tensor_like(x) for x in inputs)
         qs, ks, vs = (graph.tensor_like(s) for s in factors)
-        one = torch.ones((1, 1, 1, 1), dtype=torch.float32, device=result.device)
+        one = torch.ones((1, 1, 1, 1), dtype=torch.float32, device=inputs[0].device)
         s, ds, o = (graph.tensor_like(one) for _ in range(3))
         y, lse, amax_s, amax_o = graph.sdpa_fp8(
             name="mla_fixed_layout_fp8",
@@ -101,7 +104,7 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             use_padding_mask=False,
             use_causal_mask_bottom_right=causal,
         )
-        y.set_output(True).set_dim(result.shape).set_stride(result.stride())
+        y.set_output(True).set_dim(output_shape).set_stride(output_stride)
         y.set_data_type(cudnn.data_type.BFLOAT16)
         lse.set_output(True).set_dim(stats.shape).set_stride(stats.stride())
         lse.set_data_type(cudnn.data_type.FLOAT)
@@ -112,13 +115,15 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             graph.build([cudnn.heur_mode.A, cudnn.heur_mode.FALLBACK])
         except cudnn.cudnnGraphNotSupportedError:
             logger.debug(
-                "cuDNN declined fixed-layout FP8 for %s", [x.shape for x in inputs]
+                "cuDNN declined fixed-layout FP8 for %s with output stride %s",
+                [x.shape for x in inputs],
+                output_stride,
             )
             return None
         if graph.get_workspace_size() > _FP8_WORKSPACE[0][0]:
             logger.debug("cuDNN fixed-layout FP8 exceeds reserved workspace")
             return None
-        return _Plan(graph, (q, k, v, qs, ks, vs, s, ds, o, y, lse), one)
+        return _Plan(graph, (q, k, v, qs, ks, vs, s, ds, o, y, lse), one, output_stride)
 
     def _fixed_fp8(self, q, k, v, causal):
         import cudnn
@@ -140,8 +145,8 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
                 tensor.flatten(0, 1), scale=scale, output=encoded.flatten(0, 1)
             )
             inputs.append(encoded.transpose(0, 1).unsqueeze(0))
-        shape = (1, q.shape[1], q.shape[0], q.shape[2])
-        result = torch.empty(shape, dtype=torch.bfloat16, device=q.device)
+        tokens, heads, width = q.shape
+        shape = (1, heads, tokens, width)
         stats = torch.empty((*shape[:3], 1), dtype=torch.float32, device=q.device)
         key = (
             q.device,
@@ -154,7 +159,20 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             finalizer.atexit = False
         cudnn.set_stream(self._handle, torch.cuda.current_stream(q.device).cuda_stream)
         if key not in self._plans:
-            self._plans[key] = self._build_plan(inputs, factors, result, stats, causal)
+            # Keep cuDNN's logical BHSD output while writing packed NHD for merge.
+            batch_stride = tokens * heads * width
+            output_strides = (
+                (batch_stride, width, heads * width, 1),
+                (batch_stride, tokens * width, width, 1),
+            )
+            plan = None
+            for output_stride in output_strides:
+                plan = self._build_plan(
+                    inputs, factors, shape, output_stride, stats, causal
+                )
+                if plan is not None:
+                    break
+            self._plans[key] = plan
             if len(self._plans) > _MAX_PLANS:
                 self._plans.popitem(last=False)
         else:
@@ -164,6 +182,9 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             return None
 
         (workspace,) = current_workspace_manager().get_simultaneous(_FP8_WORKSPACE)
+        result = torch.empty_strided(
+            shape, plan.output_stride, dtype=torch.bfloat16, device=q.device
+        )
         scale_one = plan.unit_scale
         operands = (*inputs, *factors, scale_one, scale_one, scale_one, result, stats)
         plan.graph.execute(
@@ -172,9 +193,11 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             handle=self._handle,
         )
         logger.info_once("Using fixed-layout cuDNN FP8 for long MLA prefill")
-        # MLA's chunk merge indexes inputs by token, then head. Normalize
-        # the BHSD result to packed NHD before handing it to that kernel.
-        return result[0].transpose(0, 1).contiguous(), stats[0, :, :, 0]
+        # Only the compatibility layout needs a copy before the MLA merge.
+        output = result[0].transpose(0, 1)
+        if output.is_contiguous():
+            logger.info_once("cuDNN FP8 writes packed NHD MLA prefill output")
+        return output.contiguous(), stats[0, :, :, 0]
 
     def _run_cudnn(
         self, q, k, v, q_offsets, kv_offsets, max_q, max_k, causal, return_lse, out
