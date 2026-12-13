@@ -70,9 +70,9 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
         assert rel_error < 0.07
         assert (stats - expected_stats).abs().mean() < 0.08
 
-        zeroed = candidate._fixed_fp8(
-            torch.zeros_like(q), k, torch.zeros_like(v), causal
-        )
+        zero_v = torch.empty_strided(v.shape, v.stride(), dtype=v.dtype, device=device)
+        zero_v.zero_()
+        zeroed = candidate._fixed_fp8(torch.zeros_like(q), k, zero_v, causal)
         assert zeroed is not None
         assert not torch.count_nonzero(zeroed[0])
         assert torch.isfinite(zeroed[1]).all()
