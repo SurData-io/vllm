@@ -28,6 +28,7 @@ from vllm.v1.worker.workspace import current_workspace_manager
 
 logger = init_logger(__name__)
 _WORKSPACE_SPEC = ((128 * 1024 * 1024,), torch.uint8)
+_MAX_QUERY_TOKENS = 5
 
 
 class _BatchPlanner:
@@ -58,7 +59,9 @@ class _BatchPlanner:
 
         offsets = metadata.query_start_loc_cpu
         query_lengths = offsets.diff()
-        if not bool(((query_lengths >= 1) & (query_lengths <= 3)).all()):
+        if not bool(
+            ((query_lengths >= 1) & (query_lengths <= _MAX_QUERY_TOKENS)).all()
+        ):
             return None
         if not bool((lengths >= query_lengths).all()):
             return None

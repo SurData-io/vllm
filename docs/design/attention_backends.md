@@ -244,7 +244,7 @@ MLA decode backends are selected using the standard
 Use `-ac.backend=FLASHINFER_FA2_MLA --no-async-scheduling` to opt into
 FlashInfer FA2 decode on a single SM120 GPU. The fast path supports BF16
 queries and KV, 20 query heads, 512 latent dimensions, 64 RoPE dimensions,
-16-token KV pages, and causal decode with one to three query tokens per
+16-token KV pages, and causal decode with one to five query tokens per
 request. Other configurations use Triton MLA. Use PIECEWISE to keep
 CUDA graphs for the model portions outside the attention operation.
 

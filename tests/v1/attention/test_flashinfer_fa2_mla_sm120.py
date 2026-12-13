@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Numerical coverage for paged SM120 FlashInfer FA2 decode."""
 
+from itertools import accumulate
+
 import pytest
 import torch
 
@@ -18,16 +20,19 @@ from vllm.v1.worker.workspace import init_workspace_manager, reset_workspace_man
     or current_platform.get_device_capability() != (12, 0),
     reason="FlashInfer FA2 MLA candidate uses SM120",
 )
-def test_flashinfer_fa2_decode_replans_for_new_page_table():
+@pytest.mark.parametrize("query_lengths", [(1, 2, 3), (1, 4, 5)])
+def test_flashinfer_fa2_decode_replans_for_new_page_table(query_lengths):
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(654)
     cache = torch.randn(
         6, 16, 576, device=device, dtype=torch.bfloat16, generator=generator
     )
+    ends = list(accumulate(query_lengths))
+    starts = [0, *ends[:-1]]
     query = torch.randn(
-        6, 20, 576, device=device, dtype=torch.bfloat16, generator=generator
+        ends[-1], 20, 576, device=device, dtype=torch.bfloat16, generator=generator
     )
-    q_offsets = torch.tensor([0, 1, 3, 6], dtype=torch.int32)
+    q_offsets = torch.tensor([0, *ends], dtype=torch.int32)
     lengths = torch.tensor([17, 33, 16], dtype=torch.int32)
     seq_lens = torch.zeros_like(lengths, device=device)
     scale = 256**-0.5
@@ -54,7 +59,7 @@ def test_flashinfer_fa2_decode_replans_for_new_page_table():
             actual = wrapper.run(query=query, kv_cache=cache).float()
             expected = []
             for pages, length, start, stop in zip(
-                rows, [17, 33, 16], [0, 1, 3], [1, 3, 6], strict=True
+                rows, [17, 33, 16], starts, ends, strict=True
             ):
                 tokens = cache[pages].reshape(-1, 576).float()
                 for index in range(start, stop):
