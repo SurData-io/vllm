@@ -159,6 +159,9 @@ class FlashInferXQAMLABackend(MLACommonBackend):
 class FlashInferXQAMLAImpl(MLACommonImpl[MLACommonMetadata]):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # The common MLA path otherwise quantizes the absorbed query with
+        # the layer's static scale before XQA can compute its device scale.
+        self.supports_quant_query_input = False
         from flashinfer.xqa import xqa_mla
 
         self._xqa_mla = xqa_mla
