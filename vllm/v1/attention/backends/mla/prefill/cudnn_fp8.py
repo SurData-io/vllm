@@ -167,7 +167,9 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             handle=self._handle,
         )
         logger.info_once("Using fixed-layout cuDNN FP8 for long MLA prefill")
-        return result[0].transpose(0, 1), stats[0, :, :, 0]
+        # MLA's chunk merge indexes inputs by token, then head. Normalize
+        # the BHSD result to packed NHD before handing it to that kernel.
+        return result[0].transpose(0, 1).contiguous(), stats[0, :, :, 0]
 
     def _run_cudnn(
         self, q, k, v, q_offsets, kv_offsets, max_q, max_k, causal, return_lse, out

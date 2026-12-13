@@ -22,6 +22,7 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
     from vllm.v1.attention.backends.mla.prefill.flash_attn import (
         FlashAttnPrefillBackend,
     )
+    from vllm.v1.attention.ops.merge_attn_states import merge_attn_states
     from vllm.v1.worker.workspace import init_workspace_manager, reset_workspace_manager
 
     if not CudnnFP8MLAPrefillBackend.is_available():
@@ -76,6 +77,11 @@ def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
         assert zeroed is not None
         assert not torch.count_nonzero(zeroed[0])
         assert torch.isfinite(zeroed[1]).all()
+        assert output.stride() == zeroed[0].stride() == (20 * 256, 256, 1)
+        merged = torch.empty_like(output)
+        merge_attn_states(merged, output, stats, zeroed[0], zeroed[1])
+        weight = (stats - torch.logaddexp(stats, zeroed[1])).exp().T.unsqueeze(-1)
+        torch.testing.assert_close(merged, (output.float() * weight).to(output.dtype))
         assert output.data_ptr() != zeroed[0].data_ptr()
         assert torch.count_nonzero(output)
         q[0, 0, 0] = torch.inf
