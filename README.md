@@ -120,3 +120,9 @@ If you use vLLM for your research, please cite our [paper](https://arxiv.org/abs
   cuDNN SDPA，短段沿用 FlashAttention。实机 GLM 已执行候选路径并完成
   生成。真实 Coding 64K 四轮吞吐、显存峰值及混合流量回归待验收。
   固定布局 FP8 Prefill 是独立计划。
+
+同拍同输入对照中，FA2 Decode 对 Triton 的相对 L2 最大差为 0.2471%，
+cuDNN Prefill 对 FlashAttention 的相对 L2 最大差为 0.0588%，LSE 最大
+绝对差为 4.77×10⁻⁶。物理机的 Decode 页表重规划和 Prefill 选路回归均
+通过。两条候选各自在一条合成请求中出现生成序列差异，模型质量与原轨迹
+吞吐仍需要分别验收。
