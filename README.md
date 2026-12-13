@@ -109,3 +109,10 @@ If you use vLLM for your research, please cite our [paper](https://arxiv.org/abs
 ## Media Kit
 
 - If you wish to use vLLM's logo, please refer to [our media kit repo](https://github.com/vllm-project/media-kit)
+
+## SurData 本地 MLA 接入验证
+
+- 已接入可选的 `FLASHINFER_FA2_MLA` Decode，支持目标 SM120 GPU 的单卡
+  BF16 因果 MLA，以及分段 CUDA Graph。实机 GLM 已执行候选路径并完成
+  生成。当前按同步调度验证，异步长度快照、完整图、MTP 接受与回滚、原压测
+  轨迹吞吐仍待验收。

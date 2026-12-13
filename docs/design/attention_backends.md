@@ -229,6 +229,13 @@ hardware and configuration.
 MLA decode backends are selected using the standard
 `-ac.backend=<BACKEND>` argument (e.g., `FLASHMLA`, `TRITON_MLA`).
 
+Use `-ac.backend=FLASHINFER_FA2_MLA --no-async-scheduling` to opt into
+FlashInfer FA2 decode on a single SM120 GPU. The fast path supports BF16
+queries and KV, 20 query heads, 512 latent dimensions, 64 RoPE dimensions,
+16-token KV pages, and causal decode with one to three query tokens per
+request. Other configurations use Triton MLA. Use PIECEWISE to keep
+CUDA graphs for the model portions outside the attention operation.
+
 --8<-- "gen:table-mla-decode"
 
 ### DeepSeek V4 Decode Backends
