@@ -629,3 +629,22 @@ class TestMLAPrefillBackendConfig:
             mla_prefill_backend=MLAPrefillBackendEnum.TRTLLM_RAGGED,
         )
         assert config.mla_prefill_backend == MLAPrefillBackendEnum.TRTLLM_RAGGED
+
+
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA MLA backend")
+@pytest.mark.parametrize(
+    ("q_lengths", "kv_lengths", "causal", "expected"),
+    [
+        ([512] * 16, [512] * 16, True, False),
+        ([8192, 512], [8192, 512], True, True),
+        ([2048], [40960], False, True),
+        ([4096, 32], [16384, 0], False, False),
+        ([8192], [8193], True, False),
+    ],
+)
+def test_cudnn_prefill_routes_by_actual_attention_pairs(
+    q_lengths, kv_lengths, causal, expected
+):
+    from vllm.v1.attention.backends.mla.prefill.cudnn import _use_cudnn
+
+    assert _use_cudnn(q_lengths, kv_lengths, causal) is expected

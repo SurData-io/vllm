@@ -216,6 +216,12 @@ To explicitly select a prefill backend, use
 Otherwise, the prefill backend is selected automatically at runtime based on
 hardware and configuration.
 
+Use `-ac.mla_prefill_backend=CUDNN` to opt into cuDNN SDPA on SM120 for
+single-GPU BF16 MLA with the GLM-4.7-Flash head dimensions. The backend
+uses the current batch lengths to route large causal prefill or unmasked
+context chunks. Short batches, empty rows and CUDA graph capture use the
+FlashAttention path. It requires FlashInfer and cuDNN 9.24 or later.
+
 --8<-- "gen:table-mla-prefill"
 
 > **‡** Automatic selection tries FlashAttention first. On Blackwell

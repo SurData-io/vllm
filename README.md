@@ -116,3 +116,7 @@ If you use vLLM for your research, please cite our [paper](https://arxiv.org/abs
   BF16 因果 MLA，以及分段 CUDA Graph。实机 GLM 已执行候选路径并完成
   生成。当前按同步调度验证，异步长度快照、完整图、MTP 接受与回滚、原压测
   轨迹吞吐仍待验收。
+- 已接入可选的 `CUDNN` BF16 Prefill。按实际注意力对数把长段交给
+  cuDNN SDPA，短段沿用 FlashAttention。实机 GLM 已执行候选路径并完成
+  生成。真实 Coding 64K 四轮吞吐、显存峰值及混合流量回归待验收。
+  固定布局 FP8 Prefill 是独立计划。
