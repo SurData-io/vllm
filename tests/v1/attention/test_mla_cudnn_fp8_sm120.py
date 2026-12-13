@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Numerical coverage for fixed-layout cuDNN FP8 MLA prefill."""
+
+import pytest
+import torch
+
+from vllm.platforms import current_platform
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cuda()
+    or current_platform.get_device_capability() != (12, 0),
+    reason="fixed-layout FP8 MLA candidate uses SM120",
+)
+@pytest.mark.parametrize("causal", (True, False))
+def test_fixed_layout_fp8_prefill_reuses_plan_with_fresh_output(causal):
+    from vllm.config import VllmConfig
+    from vllm.v1.attention.backends.mla.prefill.cudnn_fp8 import (
+        CudnnFP8MLAPrefillBackend,
+    )
+    from vllm.v1.attention.backends.mla.prefill.flash_attn import (
+        FlashAttnPrefillBackend,
+    )
+    from vllm.v1.worker.workspace import init_workspace_manager, reset_workspace_manager
+
+    if not CudnnFP8MLAPrefillBackend.is_available():
+        pytest.skip("requires cuDNN >= 9.29 and frontend >= 1.33")
+
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(314)
+    params = dict(
+        num_heads=20,
+        scale=256**-0.5,
+        kv_lora_rank=512,
+        qk_nope_head_dim=192,
+        qk_rope_head_dim=64,
+        v_head_dim=256,
+        vllm_config=VllmConfig(),
+    )
+    candidate = CudnnFP8MLAPrefillBackend(**params)
+    reference = FlashAttnPrefillBackend(**params)
+    length = 8192
+    offsets = torch.tensor([0, length], dtype=torch.int32, device=device)
+
+    def rand(dim):
+        return torch.randn(
+            length, 20, dim, dtype=torch.bfloat16, device=device, generator=generator
+        )
+
+    q, k, v = rand(256), rand(256), rand(448)[..., 192:]
+    init_workspace_manager(device)
+    try:
+        first = candidate._fixed_fp8(q, k, v, causal)
+        assert first is not None
+        output, stats = first
+        expected, expected_stats = reference._flash_attn_varlen_diff_headdims(
+            q=q,
+            k=k,
+            v=v,
+            cu_seqlens_q=offsets,
+            cu_seqlens_k=offsets,
+            max_seqlen_q=length,
+            max_seqlen_k=length,
+            causal=causal,
+            softmax_scale=params["scale"],
+            return_softmax_lse=True,
+        )
+        rel_error = (output.float() - expected.float()).norm() / expected.float().norm()
+        assert rel_error < 0.07
+        assert (stats - expected_stats).abs().mean() < 0.08
+
+        zeroed = candidate._fixed_fp8(
+            torch.zeros_like(q), k, torch.zeros_like(v), causal
+        )
+        assert zeroed is not None
+        assert not torch.count_nonzero(zeroed[0])
+        assert torch.isfinite(zeroed[1]).all()
+        assert output.data_ptr() != zeroed[0].data_ptr()
+        assert torch.count_nonzero(output)
+        q[0, 0, 0] = torch.inf
+        assert candidate._fixed_fp8(q, k, v, causal) is None
+    finally:
+        reset_workspace_manager()

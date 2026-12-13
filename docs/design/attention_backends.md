@@ -222,6 +222,12 @@ uses the current batch lengths to route large causal prefill or unmasked
 context chunks. Short batches, empty rows and CUDA graph capture use the
 FlashAttention path. It requires FlashInfer and cuDNN 9.24 or later.
 
+Use `-ac.mla_prefill_backend=CUDNN_FP8` to evaluate fixed-layout E4M3
+cuDNN SDPA on SM120. It requires cuDNN 9.29 or later and cuDNN Frontend
+1.33 or later. Supported single-request long spans quantize the projected
+Q/K/V on the GPU and return BF16 output. Ineligible spans use the existing
+BF16 prefill policy. KV cache storage dtype is controlled separately.
+
 --8<-- "gen:table-mla-prefill"
 
 > **‡** Automatic selection tries FlashAttention first. On Blackwell
