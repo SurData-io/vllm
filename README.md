@@ -135,3 +135,5 @@ cuDNN Prefill 对 FlashAttention 的相对 L2 最大差为 0.0588%，LSE 最大
 cuDNN 9.29 / Frontend 1.33 及以上。长单请求的 Q/K/V 在 GPU 上按
 E4M3 量化，输出 BF16，并保留 BF16 回退。编译和 lint 已通过，定向
 GPU 数值回归、实际模型质量与原轨迹吞吐待验收。
+FP8 候选复用 vLLM 的静态量化内核，直接写入保留头部 stride 的
+FP8 缓冲区，避免为长序列构造整块 FP32 中间张量。

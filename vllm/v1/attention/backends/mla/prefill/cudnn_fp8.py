@@ -10,6 +10,7 @@ from weakref import finalize
 import torch
 from packaging.version import Version
 
+from vllm import _custom_ops as ops
 from vllm.logger import init_logger
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.mla.prefill.cudnn import (
@@ -111,7 +112,12 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
         import cudnn
 
         tensors = (q, k, v)
-        peaks = torch.stack([tensor.abs().amax().float() for tensor in tensors])
+        # Reduce extrema directly so we never allocate an absolute-value
+        # tensor the size of the expanded Q, K, or V.
+        extrema = [torch.aminmax(tensor) for tensor in tensors]
+        peaks = torch.stack(
+            [torch.maximum(lo.abs(), hi.abs()).float() for lo, hi in extrema]
+        )
         # Keep non-finite values on the BF16 path. This is one scalar read
         # per long call and is included in the end-to-end candidate timing.
         with gpu_sync_allowed():
@@ -125,7 +131,9 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             encoded = torch.empty_strided(
                 tensor.shape, tensor.stride(), dtype=_FP8, device=tensor.device
             )
-            encoded.copy_((tensor.float() / scale).clamp(-_FP8_MAX, _FP8_MAX).to(_FP8))
+            ops.scaled_fp8_quant(
+                tensor.flatten(0, 1), scale=scale, output=encoded.flatten(0, 1)
+            )
             inputs.append(encoded.transpose(0, 1).unsqueeze(0))
         shape = (1, q.shape[1], q.shape[0], q.shape[2])
         result = torch.empty(shape, dtype=torch.bfloat16, device=q.device)
@@ -171,7 +179,10 @@ class CudnnFP8MLAPrefillBackend(CudnnMLAPrefillBackend):
             and 8192 <= max_q <= 32768
             and max_k <= 65536
             and all(
-                tensor.shape[1:] == (20, 256) and tensor.stride(-1) == 1
+                tensor.shape[1:] == (20, 256)
+                and tensor.stride(-1) == 1
+                and tensor.stride(1) >= 256
+                and tensor.stride(0) == 20 * tensor.stride(1)
                 for tensor in (q, k, v)
             )
         ):
