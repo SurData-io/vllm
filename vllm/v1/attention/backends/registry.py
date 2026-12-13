@@ -94,6 +94,9 @@ class AttentionBackendEnum(Enum, metaclass=_AttentionBackendEnumMeta):
     FLASHINFER_FA2_MLA = (
         "vllm.v1.attention.backends.mla.flashinfer_fa2_mla.FlashInferFA2MLABackend"
     )
+    FLASHINFER_XQA_MLA = (
+        "vllm.v1.attention.backends.mla.flashinfer_xqa_mla.FlashInferXQAMLABackend"
+    )
     CUTLASS_MLA = "vllm.v1.attention.backends.mla.cutlass_mla.CutlassMLABackend"
     FLASHMLA = "vllm.v1.attention.backends.mla.flashmla.FlashMLABackend"
     FLASHMLA_SPARSE = (
