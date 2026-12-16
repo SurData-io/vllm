@@ -660,6 +660,10 @@ class Worker(WorkerBase):
                 self.model_runner.profile_run(
                     randomize_inputs=self.randomize_dummy_inputs
                 )
+            if self.vllm_config.kv_transfer_config is not None:
+                # Explicit KV sizing skips memory_profiling's empty_cache().
+                # A separate KV-transfer process needs the free segments.
+                torch.accelerator.empty_cache()
 
             msg = (
                 f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
