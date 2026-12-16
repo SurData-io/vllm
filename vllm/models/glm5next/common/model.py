@@ -380,6 +380,12 @@ class Glm5NextDecoderLayer(nn.Module):
         self.mhc = config.mhc
         is_kda_layer = not is_mtp_layer and _is_kda_layer(config, layer_idx)
         self.layer_kind = "kda" if is_kda_layer else "mla"
+        quant_config = vllm_config.quant_config
+        gguf_quant_config = (
+            quant_config
+            if quant_config is not None and quant_config.get_name() == "gguf"
+            else None
+        )
         self.is_sequence_parallel = parallel_config.use_sequence_parallel_moe
 
         if is_kda_layer:
@@ -405,7 +411,7 @@ class Glm5NextDecoderLayer(nn.Module):
                 kv_lora_rank=config.kv_lora_rank,
                 max_position_embeddings=config.max_position_embeddings,
                 cache_config=cache_config,
-                quant_config=None,  # MLA projections are BF16 in checkpoint
+                quant_config=gguf_quant_config,
                 prefix=f"{prefix}.self_attn",
                 topk_indices_buffer=topk_indices_buffer,
                 skip_rope=config.mla_use_nope,
@@ -722,9 +728,15 @@ class Glm5NextModel(nn.Module, EagleModelMixin):
             topk_indices_buffer = None
 
         if get_pp_group().is_first_rank:
+            quant_config = vllm_config.quant_config
             self.embed_tokens = VocabParallelEmbedding(
                 config.vocab_size,
                 config.hidden_size,
+                quant_config=(
+                    quant_config
+                    if quant_config is not None and quant_config.get_name() == "gguf"
+                    else None
+                ),
                 prefix=f"{prefix}.embed_tokens",
             )
         else:

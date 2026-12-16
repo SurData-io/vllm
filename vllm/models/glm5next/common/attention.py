@@ -462,7 +462,12 @@ class Glm5NextMLAAttention(nn.Module):
             self.kv_lora_rank,
             self.num_heads * (self.qk_nope_head_dim + self.v_head_dim),
             bias=False,
-            quant_config=quant_config,
+            # MLA derives its absorbed K/V matrices from this BF16 parameter.
+            quant_config=(
+                None
+                if quant_config is not None and quant_config.get_name() == "gguf"
+                else quant_config
+            ),
             prefix=f"{prefix}.kv_b_proj",
         )
         self.o_proj = RowParallelLinear(
@@ -562,7 +567,11 @@ class Glm5NextMLAAttention(nn.Module):
             self.kv_lora_rank,
             mla_modules,
             cache_config,
-            quant_config,
+            (
+                None
+                if quant_config is not None and quant_config.get_name() == "gguf"
+                else quant_config
+            ),
             prefix,
             skip_topk=False,
             fuse_qkv_rmsnorm=True,

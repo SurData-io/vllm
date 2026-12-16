@@ -215,6 +215,15 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
         finally:
             vllm_config.quant_config = saved_quant_config
 
+        # The GGUF checkpoint provides packed KDA projections, while the
+        # native FP8 checkpoint omits scales and uses BF16 for these layers.
+        projection_quant_config = (
+            saved_quant_config
+            if saved_quant_config is not None
+            and saved_quant_config.get_name() == "gguf"
+            else self.quant_config
+        )
+
         self.head_dim = config.linear_head_dim
         self.num_heads = config.linear_num_heads
         self.conv_size = config.linear_conv_kernel_dim
@@ -249,7 +258,7 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
             replicated_shard_ids=(4, 5),
             tp_size=self.tp_size,
             bias=False,
-            quant_config=self.quant_config,
+            quant_config=projection_quant_config,
             prefix=f"{prefix}.in_proj_qkvbfg_a",
         )
 
@@ -257,7 +266,7 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
             self.head_dim,
             projection_size,
             bias=False,
-            quant_config=self.quant_config,
+            quant_config=projection_quant_config,
             prefix=f"{prefix}.f_b_proj",
         )
         self.dt_bias = nn.Parameter(
@@ -307,7 +316,7 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
             self.head_dim,
             projection_size,
             bias=False,
-            quant_config=self.quant_config,
+            quant_config=projection_quant_config,
             prefix=f"{prefix}.g_b_proj",
         )
         self.o_norm = FusedRMSNormGated(self.head_dim, activation="sigmoid")
@@ -315,7 +324,7 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
             projection_size,
             self.hidden_size,
             bias=False,
-            quant_config=self.quant_config,
+            quant_config=projection_quant_config,
             prefix=f"{prefix}.o_proj",
         )
 
